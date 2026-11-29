@@ -1,0 +1,408 @@
+#class 는 객체 틀, 객체/인스턴스는 그 클래스로 생성되는 모든 것
+
+
+
+import random
+import tkinter as tk
+from tkinter import messagebox
+#random은 난수 생성, tkinter는 GUI, messagebox는 팝업창 (기본 라이브러리)
+class Minesweeper:
+
+    # 현재 칸을 기준으로 주변 8칸의 방향
+    DIRECTIONS = [
+        (-1, -1), (-1, 0), (-1, 1),
+        (0, -1),           (0, 1),
+        (1, -1),  (1, 0),  (1, 1),
+    ]
+
+    def __init__(self, master, rows=10, cols=10, mines=10):
+#위 rows, cols, mines 는 기본값, master는 게임판을 저장하는 매개변수. 마지막 줄의 root 가 master 에 저장
+#self는 게임 자체를 가리키는 매개변수
+        self.master = master
+        self.rows = rows
+        self.cols = cols
+        self.mines = mines
+#self. 은 self로 전달받은 값을 게임 객체에 저장
+#메서드 는 클래스 내부의 객체에 속한 함수 -> 객체.메서드() 로 호출
+#self를 붙이면 같은 객체 내에서 다른 메서드에서도 저장된 값을 사용할 수 있음
+        self.board = [
+            [0 for _ in range(cols)]
+            for _ in range(rows)
+        ]
+        self.buttons = [
+            [None for _ in range(cols)]
+            for _ in range(rows)
+        ]
+        self.revealed = [
+            [False for _ in range(cols)]
+            for _ in range(rows)
+        ]
+
+        self.game_over = False
+
+        # 숫자 추론으로 확정한 지뢰 좌표
+        # 사용자가 직접 꽂은 깃발과는 별도로 관리
+        self.solver_mines = set()
+
+        # 자동 풀이 진행 여부
+        self.solving = False
+
+        self.create_widgets()
+        self.place_mines()
+        self.calculate_numbers()
+
+    def create_widgets(self):
+        for r in range(self.rows):
+            for c in range(self.cols):
+                btn = tk.Button(
+                    self.master,
+                    width=3,
+                    height=2,
+                    command=lambda row=r, col=c: self.left_click(row, col),
+                )
+
+                btn.bind(
+                    "<Button-3>",
+                    lambda event, row=r, col=c: self.right_click(row, col),
+                )
+
+                btn.grid(row=r, column=c)
+                self.buttons[r][c] = btn
+#좌클릭, 우클릭 이벤트, 버튼을 배치하고 그 버튼을 객체에 저장, buttons[0][0], buttons[1][1]는 다르게 저장
+#밑의 self.master 는 버튼을 부모 창(root)에 저장한다는 의미
+        solve_button = tk.Button(
+            self.master,
+            text="숫자로 자동 풀이",
+            command=self.start_logical_solver,
+        )
+        solve_button.grid(
+            row=self.rows,
+            column=0,
+            columnspan=self.cols,
+            sticky="ew",
+        )
+#sticky ="ew" 는 버튼이 동서에 붙도록 설정
+#self.solver_status 는 안내 문구
+        self.solver_status = tk.Label(
+            self.master,
+            text="먼저 칸을 열어 숫자를 확인해 주세요.",
+            wraplength=300,
+        )
+#wraplength는 너비가 300픽셀을 넘으면 줄바꿈
+        self.solver_status.grid(
+            row=self.rows + 1,
+            column=0,
+            columnspan=self.cols,
+            sticky="ew",
+        )
+
+    def neighbors(self, r, c):
+        """게임판 안에 있는 주변 칸의 좌표를 하나씩 반환한다."""
+        for dr, dc in self.DIRECTIONS:
+            nr = r + dr
+            nc = c + dc
+
+            if 0 <= nr < self.rows and 0 <= nc < self.cols:
+                yield nr, nc
+#yield 는 return과 다르게 값을 주고 일시 정지, 필요하면 그 상태 그대로 재개.
+#return 이였으면 (-1,-1) 만 함. yield 라서 모든 방향 다 함.
+    def place_mines(self):
+        """중복되지 않는 위치에 지뢰를 배치한다."""
+        placed = 0
+
+        while placed < self.mines:
+            r = random.randint(0, self.rows - 1)
+            c = random.randint(0, self.cols - 1)
+
+            if self.board[r][c] != "M":
+                self.board[r][c] = "M"
+                placed += 1
+
+    def calculate_numbers(self):
+        """각 안전한 칸 주변의 지뢰 개수를 계산한다."""
+        for r in range(self.rows):
+            for c in range(self.cols):
+                if self.board[r][c] == "M":
+                    continue
+
+                count = 0
+
+                for nr, nc in self.neighbors(r, c):
+                    if self.board[nr][nc] == "M":
+                        count += 1
+
+                self.board[r][c] = count
+
+    def left_click(self, r, c):
+        """사용자가 칸을 직접 연다."""
+        if self.game_over or self.solving or self.revealed[r][c]:
+            return
+
+        # 깃발이 꽂힌 칸은 직접 열지 않음
+        if self.buttons[r][c].cget("text") == "F":
+            return
+
+        if self.board[r][c] == "M":
+            self.game_over = True
+            self.reveal_all_mines()
+
+            self.solver_status.config(text="지뢰를 밟아 게임이 끝났어요.")
+            messagebox.showinfo(
+                "게임 오버",
+                "지뢰를 밟았습니다!",
+                parent=self.master,
+            )
+            return
+
+        self.reveal_cell(r, c)
+        self.check_win()
+
+    def reveal_cell(self, r, c):
+        """칸을 열고, 숫자가 0이면 주변 칸도 이어서 연다."""
+        # 재귀 대신 목록을 사용해 열어야 할 칸을 관리
+        pending = [(r, c)]
+
+        while pending:
+            row, col = pending.pop()
+
+            if not (0 <= row < self.rows and 0 <= col < self.cols):
+                continue
+
+            if self.revealed[row][col]:
+                continue
+
+            if self.board[row][col] == "M":
+                continue
+
+            self.revealed[row][col] = True
+            value = self.board[row][col]
+
+            self.buttons[row][col].config(
+                text=str(value) if value > 0 else "",
+                relief=tk.SUNKEN,
+                bg="lightgray",
+                fg="black",
+            )
+
+            if value == 0:
+                pending.extend(self.neighbors(row, col))
+
+    def right_click(self, r, c):
+        """사용자가 깃발을 꽂거나 제거한다."""
+        if self.game_over or self.solving or self.revealed[r][c]:
+            return
+
+        # 논리적으로 확정한 지뢰의 깃발은 유지
+        if (r, c) in self.solver_mines:
+            return
+
+        btn = self.buttons[r][c]
+
+        if btn.cget("text") == "F":
+            btn.config(text="", fg="black")
+        else:
+            btn.config(text="F", fg="red")
+
+    def reveal_all_mines(self):
+        """패배했을 때 모든 지뢰를 표시한다."""
+        for r in range(self.rows):
+            for c in range(self.cols):
+                if self.board[r][c] == "M":
+                    self.buttons[r][c].config(text="*", bg="red")
+
+    def check_win(self):
+        """안전한 칸을 모두 열었는지 확인한다."""
+        if self.game_over:
+            return
+
+        for r in range(self.rows):
+            for c in range(self.cols):
+                if self.board[r][c] != "M" and not self.revealed[r][c]:
+                    return
+
+        self.game_over = True
+        self.solving = False
+        self.solver_status.config(text="안전한 칸을 모두 열었습니다!")
+
+        messagebox.showinfo(
+            "승리",
+            "안전한 칸을 모두 열었습니다!",
+            parent=self.master,
+        )
+
+    # --------------------------------------------------
+    # 아래부터 숫자를 이용하는 논리 풀이 기능
+    # --------------------------------------------------
+
+    def start_logical_solver(self):
+        """자동 풀이 버튼을 눌렀을 때 실행한다."""
+        if self.game_over or self.solving:
+            return
+
+        # 열린 칸이 없다면 숫자 추론을 시작할 수 없음
+        if not any(any(row) for row in self.revealed):
+            self.solver_status.config(
+                text="먼저 칸을 열어 숫자를 확인한 뒤 눌러 주세요."
+            )
+            return
+
+        self.solving = True
+        self.logical_step()
+
+    def logical_step(self):
+        """확실한 지뢰와 안전한 칸을 찾아 한 단계 진행한다."""
+        if self.game_over:
+            self.solving = False
+            return
+
+        try:
+            safe_cells, mine_cells = self.find_logical_moves()
+        except ValueError as error:
+            self.solving = False
+            self.solver_status.config(text=str(error))
+            return
+
+        # 확정할 수 있는 칸이 없으면 추측하지 않고 멈춤
+        if not safe_cells and not mine_cells:
+            self.solving = False
+            self.solver_status.config(
+                text="현재 규칙으로 확정할 칸이 없어 멈췄어요. "
+                     "추가로 칸을 연 뒤 다시 눌러 주세요."
+            )
+            return
+
+        # 추론으로 확정한 지뢰를 기록
+        self.solver_mines.update(mine_cells)
+
+        # 확정된 지뢰에 깃발 표시
+        for r, c in sorted(mine_cells):
+            self.buttons[r][c].config(text="F", fg="red")
+
+        # 안전하다고 확정한 칸만 열기
+        for r, c in sorted(safe_cells):
+            self.reveal_cell(r, c)
+
+        self.solver_status.config(
+            text=f"이번 추론: 지뢰 {len(mine_cells)}칸, "
+                 f"안전한 칸 {len(safe_cells)}칸 확정"
+        )
+
+        self.check_win()
+
+        if self.game_over:
+            return
+
+        # 새로 얻은 정보를 이용해 0.3초 뒤 다시 추론
+        self.master.after(300, self.logical_step)
+
+    def find_logical_moves(self):
+        """열린 숫자와 확정된 지뢰를 이용해 다음 행동을 추론한다."""
+        known_mines = self.solver_mines
+
+        # 아직 열리지 않았고 지뢰로 확정되지 않은 칸
+        unknown = {
+            (r, c)
+            for r in range(self.rows)
+            for c in range(self.cols)
+            if not self.revealed[r][c]
+            and (r, c) not in known_mines
+        }
+
+        # 조건 저장:
+        # '이 칸들의 집합 안에는 지뢰가 몇 개 있다'
+        constraints = {}
+
+        def add_constraint(cells, count):
+            cells = frozenset(cells)
+
+            if count < 0 or count > len(cells):
+                raise ValueError(
+                    "지뢰 정보에 모순이 있어 풀이를 중단했어요."
+                )
+
+            if cells:
+                if cells in constraints and constraints[cells] != count:
+                    raise ValueError(
+                        "지뢰 정보에 모순이 있어 풀이를 중단했어요."
+                    )
+
+                constraints[cells] = count
+
+        # 전체 지뢰 수와 이미 확정한 지뢰 수를 이용한 조건
+        add_constraint(
+            unknown,
+            self.mines - len(known_mines),
+        )
+
+        # 열린 숫자에서 주변 칸에 관한 조건 만들기
+        for r in range(self.rows):
+            for c in range(self.cols):
+                if not self.revealed[r][c]:
+                    continue
+
+                # 열린 칸의 숫자만 읽음!
+                # 닫힌 칸의 지뢰 위치는 확인하지 않음.
+                number = self.board[r][c]
+
+                neighbors = set(self.neighbors(r, c))
+
+                # 주변에서 아직 판단하지 못한 칸
+                cells = neighbors & unknown
+
+                # 숫자에서 이미 확정한 주변 지뢰 수를 뺌
+                remaining = number - len(neighbors & known_mines)
+
+                add_constraint(cells, remaining)
+
+        safe = set()
+        mines = set()
+        items = list(constraints.items())
+
+        # 규칙 1: 필요한 지뢰가 0개면 모두 안전
+        # 규칙 2: 칸 수와 필요한 지뢰 수가 같으면 모두 지뢰
+        for cells, count in items:
+            if count == 0:
+                 safe.update(cells)
+            elif count == len(cells):
+                mines.update(cells)
+ 
+        # 규칙 3: 두 조건의 포함 관계를 비교
+        for cells_a, count_a in items:
+              for cells_b, count_b in items:
+                # A가 B에 포함되고 서로 같은 집합은 아닐 때
+                if cells_a < cells_b:
+                    difference = cells_b - cells_a
+                    remaining = count_b - count_a
+
+                    if not 0 <= remaining <= len(difference):
+                        raise ValueError(
+                            "지뢰 정보에 모순이 있어 풀이를 중단했어요."
+                        )
+
+                    if remaining == 0:
+                        safe.update(difference)
+                    elif remaining == len(difference):
+                        mines.update(difference)
+
+        if safe & mines:
+            raise ValueError(
+                "같은 칸이 안전한 칸과 지뢰로 동시에 판정되어 중단했어요."
+            )
+
+        return safe, mines
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    root.title("파이썬 지뢰찾기 - 숫자 추론 자동 풀이")
+
+ #root = tk.Tk()로 창 객체를 만들고, 이를 밑에 넣어서 창을 전달
+    app = Minesweeper(root, rows=10, cols=10, mines=10)
+#여기서 rows, cols, mines 값을 바꿔야 실행 값이 달라짐 (기본값 위에 덮여써짐) #이 app 이 객체, 객체가 만들어지면서 자동으로 __init__()가 실행
+    root.mainloop()
+
+# """____""" 은 docstring 이라고, 파이썬이 이를 기억해 help() 치면 나옴. 일반 주석 #___ 과는 다름.
+
+
+
+
